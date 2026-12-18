@@ -28,10 +28,11 @@ A fourth part shows the idea on real hardware: a **Raspberry Pi 3 B+** acts as a
 6. [Stage 2: WireGuard](#stage-2-wireguard-encrypted)
 7. [Stage 3: WireGuard with an ML-KEM key](#stage-3-wireguard-with-an-ml-kem-key)
 8. [Part 4: the Raspberry Pi travel-VPN box](#part-4-the-raspberry-pi-travel-vpn-box)
-9. [Troubleshooting and challenges](#troubleshooting-and-challenges)
-10. [What stage 3 does and does not give you](#what-stage-3-does-and-does-not-give-you)
-11. [Clean up](#clean-up)
-12. [Resources](#resources)
+9. [Part 5: the same three jobs on Cisco and Arista](#part-5-the-same-three-jobs-on-cisco-and-arista)
+10. [Troubleshooting and challenges](#troubleshooting-and-challenges)
+11. [What stage 3 does and does not give you](#what-stage-3-does-and-does-not-give-you)
+12. [Clean up](#clean-up)
+13. [Resources](#resources)
 
 ---
 
@@ -338,6 +339,312 @@ The full build, with every command, the config template and its own troubleshoot
 
 ---
 
+## Part 5: the same three jobs on Cisco and Arista
+
+The three stages are three jobs: **carry the traffic** (GRE), **encrypt it**, and **add a post-quantum key**. This part shows how each job looks on Cisco and on Arista, for both ends of the same lab (R1 and R2). The Linux version is stages 1 to 3 above.
+
+> **Read this first.** I did not run these configs on real Cisco or Arista equipment. Each one is built from the vendor's own documentation (linked below) and rewritten with this lab's addresses, so it can be compared line by line with the Linux commands. Pre-shared keys are placeholders. Interface names, the default routes and the routes into the tunnel are my additions, because the vendor examples don't include them. Checked on 18 December 2026; vendor software changes quickly.
+
+| | Stage 1: carry it | Stage 2: encrypt it | Stage 3: post-quantum key |
+|---|---|---|---|
+| **Linux (this lab, tested)** | `ip link add gre1 type gre` | WireGuard (`wg0`) | ML-KEM secret loaded as WireGuard's preshared key |
+| **Cisco** | `tunnel mode gre ip` | IKEv2 + IPsec profile on a tunnel interface | `pqc mlkem768 optional` in the IKEv2 proposal (IOS XE 26.1 and newer) |
+| **Arista** | `tunnel mode gre` | `tunnel ipsec profile` (GRE-over-IPsec) | not found for IPsec (see below) |
+
+The lab's underlay is the same for every stage: R1 has WAN `203.0.113.1/30` and LAN `192.168.10.1/24`, R2 has WAN `198.51.100.2/30` and LAN `192.168.20.1/24`, the ISP is `203.0.113.2` and `198.51.100.1`, and the tunnel is `10.255.0.0/30`.
+
+### Cisco (IOS XE)
+
+What the documentation supports:
+
+- **GRE:** `tunnel source`, `tunnel destination` and `tunnel mode gre ip` are in Cisco's IOS XE interface command reference.
+- **Encryption:** the IKEv2 keyring, proposal, policy, profile, IPsec transform set and IPsec profile, applied to a tunnel with `tunnel protection ipsec profile`, follow Cisco DevNet's IPsec series, Part 9.
+- **Post-quantum:** from IOS XE 26.1, one line in the IKEv2 proposal (`pqc mlkem768 optional`) adds ML-KEM-768 next to the classical group 20 exchange. `optional` means the tunnel falls back to classical if the peer can't do ML-KEM, so check that the IKEv2 SA output shows `PQC Key Exchange: ML-KEM-768`. A tunnel that is already up must renegotiate before the new setting shows. Cisco's walkthrough runs on Cisco 8000 Series Secure Routers (C8235-G2); I did not check other Cisco platforms.
+- **Authentication stays classical** (a pre-shared key) in this config. IOS XE 26.2 adds ML-DSA signatures for IKEv2 (Part 10).
+
+<details>
+<summary><b>Underlay, R1 and R2</b> (interface names are examples)</summary>
+
+R1:
+
+```text
+interface GigabitEthernet1
+ description WAN toward the ISP
+ ip address 203.0.113.1 255.255.255.252
+ no shutdown
+interface GigabitEthernet2
+ description LAN (Host A)
+ ip address 192.168.10.1 255.255.255.0
+ no shutdown
+ip route 0.0.0.0 0.0.0.0 203.0.113.2
+```
+
+R2:
+
+```text
+interface GigabitEthernet1
+ description WAN toward the ISP
+ ip address 198.51.100.2 255.255.255.252
+ no shutdown
+interface GigabitEthernet2
+ description LAN (Host B)
+ ip address 192.168.20.1 255.255.255.0
+ no shutdown
+ip route 0.0.0.0 0.0.0.0 198.51.100.1
+```
+
+</details>
+
+<details>
+<summary><b>Cisco stage 1: GRE</b></summary>
+
+R1:
+
+```text
+interface Tunnel0
+ ip address 10.255.0.1 255.255.255.252
+ tunnel source 203.0.113.1
+ tunnel destination 198.51.100.2
+ tunnel mode gre ip
+ip route 192.168.20.0 255.255.255.0 10.255.0.2
+```
+
+R2:
+
+```text
+interface Tunnel0
+ ip address 10.255.0.2 255.255.255.252
+ tunnel source 198.51.100.2
+ tunnel destination 203.0.113.1
+ tunnel mode gre ip
+ip route 192.168.10.0 255.255.255.0 10.255.0.1
+```
+
+</details>
+
+<details>
+<summary><b>Cisco stage 2: IKEv2 + IPsec on a tunnel interface</b></summary>
+
+Remove the stage 1 tunnel first (`no interface Tunnel0`), then on R1:
+
+```text
+crypto ikev2 keyring LAB-KEYRING
+ peer R2
+  address 198.51.100.2
+  pre-shared-key <your-pre-shared-key>
+crypto ikev2 proposal LAB-PROPOSAL
+ encryption aes-cbc-256
+ integrity sha512
+ group 20
+crypto ikev2 policy LAB-POLICY
+ proposal LAB-PROPOSAL
+crypto ikev2 profile LAB-PROFILE
+ match identity remote address 198.51.100.2 255.255.255.255
+ authentication remote pre-share
+ authentication local pre-share
+ keyring local LAB-KEYRING
+crypto ipsec transform-set LAB-TS esp-gcm 256
+ mode tunnel
+crypto ipsec profile LAB-IPSEC
+ set transform-set LAB-TS
+ set ikev2-profile LAB-PROFILE
+interface Tunnel0
+ ip address 10.255.0.1 255.255.255.252
+ tunnel source 203.0.113.1
+ tunnel destination 198.51.100.2
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile LAB-IPSEC
+ip route 192.168.20.0 255.255.255.0 10.255.0.2
+```
+
+R2 (same names, addresses swapped):
+
+```text
+crypto ikev2 keyring LAB-KEYRING
+ peer R1
+  address 203.0.113.1
+  pre-shared-key <your-pre-shared-key>
+crypto ikev2 proposal LAB-PROPOSAL
+ encryption aes-cbc-256
+ integrity sha512
+ group 20
+crypto ikev2 policy LAB-POLICY
+ proposal LAB-PROPOSAL
+crypto ikev2 profile LAB-PROFILE
+ match identity remote address 203.0.113.1 255.255.255.255
+ authentication remote pre-share
+ authentication local pre-share
+ keyring local LAB-KEYRING
+crypto ipsec transform-set LAB-TS esp-gcm 256
+ mode tunnel
+crypto ipsec profile LAB-IPSEC
+ set transform-set LAB-TS
+ set ikev2-profile LAB-PROFILE
+interface Tunnel0
+ ip address 10.255.0.2 255.255.255.252
+ tunnel source 198.51.100.2
+ tunnel destination 203.0.113.1
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile LAB-IPSEC
+ip route 192.168.10.0 255.255.255.0 10.255.0.1
+```
+
+</details>
+
+<details>
+<summary><b>Cisco stage 3: add the ML-KEM key exchange</b></summary>
+
+On both R1 and R2, add these lines to the stage 2 config. The proposal name is the one from stage 2.
+
+```text
+crypto ikev2 fragmentation mtu 1400
+crypto ikev2 proposal LAB-PROPOSAL
+ pqc mlkem768 optional
+```
+
+The fragmentation line is there because post-quantum key exchange messages are larger than a normal IKE packet. Cisco's walkthrough enables it together with ML-KEM.
+
+</details>
+
+### Arista (AWE-7200R and CloudEOS routers)
+
+What the documentation supports:
+
+- **GRE and GRE-over-IPsec:** Arista's IPsec page for the AWE-7200R and CloudEOS routers shows `tunnel mode gre` on a tunnel interface, and `tunnel ipsec profile` to encrypt it, with an IKE policy, an SA policy and an IPsec profile under `ip security`.
+- **Post-quantum for IPsec: not found.** That page does not mention post-quantum, ML-KEM or Kyber. I read the first 100,000 of its 127,417 characters, so a mention in the unread part can't be ruled out, and I did not find an Arista page that offers ML-KEM for IPsec tunnels. Not finding it is not proof that it doesn't exist, so there is no stage 3 config below.
+- **What Arista does document:** ML-KEM for management-plane TLS, in the EOS Control Plane Security manual. That is a different job from a VPN tunnel, and I only found it for TLS, not SSH.
+
+<details>
+<summary><b>Underlay, R1 and R2</b> (interface names are examples)</summary>
+
+On the AWE-7200R and CloudEOS, Arista's own procedure puts the underlay port in routed mode (`no routerport` in its example); use whatever your platform needs.
+
+R1:
+
+```text
+interface Ethernet1
+   description WAN toward the ISP
+   ip address 203.0.113.1/30
+interface Ethernet2
+   description LAN (Host A)
+   ip address 192.168.10.1/24
+ip route 0.0.0.0/0 203.0.113.2
+```
+
+R2:
+
+```text
+interface Ethernet1
+   description WAN toward the ISP
+   ip address 198.51.100.2/30
+interface Ethernet2
+   description LAN (Host B)
+   ip address 192.168.20.1/24
+ip route 0.0.0.0/0 198.51.100.1
+```
+
+</details>
+
+<details>
+<summary><b>Arista stage 1: GRE</b></summary>
+
+R1:
+
+```text
+interface Tunnel0
+   ip address 10.255.0.1/30
+   tunnel mode gre
+   tunnel source 203.0.113.1
+   tunnel destination 198.51.100.2
+ip route 192.168.20.0/24 10.255.0.2
+```
+
+R2:
+
+```text
+interface Tunnel0
+   ip address 10.255.0.2/30
+   tunnel mode gre
+   tunnel source 198.51.100.2
+   tunnel destination 203.0.113.1
+ip route 192.168.10.0/24 10.255.0.1
+```
+
+</details>
+
+<details>
+<summary><b>Arista stage 2: GRE-over-IPsec</b></summary>
+
+Remove the stage 1 tunnel first (`no interface Tunnel0`). The `ip security` block is the same on R1 and R2, including the pre-shared key. The algorithm choices (AES-256, SHA-256, DH groups 24 and 14) are copied as written in Arista's example, not tuned. As far as I could read Arista's example, its `shared-key` line sits under a different profile than the one applied to the tunnel. Pre-shared-key authentication needs the key in the profile you actually use, so it is included here; confirm that against the manual for your EOS version. The `mtu 1394` value is also from Arista's example.
+
+Both routers:
+
+```text
+ip security
+   ike policy LAB-IKE
+      encryption aes256
+      integrity sha256
+      dh-group 24
+      version 2
+   sa policy LAB-SA
+      esp encryption aes256
+      esp integrity sha256
+      pfs dh-group 14
+   profile LAB-PROFILE
+      ike-policy LAB-IKE
+      sa-policy LAB-SA
+      shared-key <your-pre-shared-key>
+      dpd 10 50 clear
+      connection add
+      mode transport
+```
+
+R1:
+
+```text
+interface Tunnel0
+   ip address 10.255.0.1/30
+   tunnel mode gre
+   mtu 1394
+   tunnel source 203.0.113.1
+   tunnel destination 198.51.100.2
+   tunnel ipsec profile LAB-PROFILE
+ip route 192.168.20.0/24 10.255.0.2
+```
+
+R2:
+
+```text
+interface Tunnel0
+   ip address 10.255.0.2/30
+   tunnel mode gre
+   mtu 1394
+   tunnel source 198.51.100.2
+   tunnel destination 203.0.113.1
+   tunnel ipsec profile LAB-PROFILE
+ip route 192.168.10.0/24 10.255.0.1
+```
+
+</details>
+
+<details>
+<summary><b>Arista management-plane TLS with ML-KEM</b> (not a tunnel)</summary>
+
+This protects the connection to the router's own management interface, not the traffic through a VPN. It is the post-quantum feature that Arista documents. The command is in the EOS Control Plane Security manual, where an SSL profile lists key-establishment groups with the hybrid X25519MLKEM768 first; the surrounding lines here are my minimal wrapper around it.
+
+```text
+management security
+   ssl profile MGMT-TLS
+      tls versions 1.3
+      key-establishment-group X25519MLKEM768:ecdh_x25519:secp256r1
+```
+
+</details>
+
+### Where these standards stand
+
+ML-KEM in IKEv2 builds on RFC 9370 (multiple key exchanges in IKEv2, published May 2023). The IETF draft that defines ML-KEM for IKEv2, `draft-ietf-ipsecme-ikev2-mlkem`, was in the RFC Editor queue when I checked (revision 09, July 2026). Vendors are shipping ahead of the final RFC.
+
 ## Troubleshooting and challenges
 
 | Problem | Cause | Fix |
@@ -383,3 +690,14 @@ This removes the containers and everything inside them, including the keys on R1
 - [NIST FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final)
 - [OpenSSL 3.5: ML-KEM key types](https://docs.openssl.org/3.5/man7/EVP_PKEY-ML-KEM/)
 - [containerlab](https://containerlab.dev/)
+- [Rosenpass: post-quantum key exchange that supplies preshared keys to WireGuard](https://rosenpass.eu/)
+
+**Vendors (Part 5)**
+
+- Cisco: [IOS XE interface command reference, `tunnel mode`](https://www.cisco.com/en/US/docs/ios-xml/ios/interface/command/ir-t2.html)
+- Cisco DevNet: [Post-Quantum Key Exchange on Cisco Routers, IPsec Series Part 9](https://blogs.cisco.com/cisco-devnet/post-quantum-key-exchange-on-cisco-routers-ipsec-series-part-9/)
+- Cisco DevNet: [ML-DSA Certificates on Cisco Routers, IPsec Series Part 10](https://blogs.cisco.com/cisco-devnet/ml-dsa-certificates-on-cisco-routers-ipsec-series-part-10)
+- Arista: [IPsec Support for AWE-7200R and CloudEOS routers](https://www.arista.com/en/cg-veos-router/veos-router-ipsec-support)
+- Arista: [EOS Control Plane Security (TLS key-establishment groups)](https://www.arista.com/en/um-eos/eos-control-plane-security)
+- IETF: [RFC 9370, Multiple Key Exchanges in IKEv2](https://www.rfc-editor.org/info/rfc9370)
+- IETF: [draft-ietf-ipsecme-ikev2-mlkem, ML-KEM in IKEv2](https://datatracker.ietf.org/doc/draft-ietf-ipsecme-ikev2-mlkem/)
