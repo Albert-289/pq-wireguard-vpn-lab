@@ -1,4 +1,4 @@
-# Part 3: Using it for real - a Raspberry Pi as a travel-VPN box
+# Part 4: Using it for real - a Raspberry Pi as a travel-VPN box
 
 > **Fake credentials only.** Every login in this section is the made-up `user=albert password=letmein`.
 > No real keys, passwords or home addresses belong in this repo (see [Security notes](#security-notes)).
