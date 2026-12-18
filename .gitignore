@@ -1,0 +1,9 @@
+# keys and generated files must never reach GitHub
+clab-pqvpn/
+*.key
+*.psk
+psk
+wglab.conf
+pq-lab-secrets/
+kem.ss
+kem.ct

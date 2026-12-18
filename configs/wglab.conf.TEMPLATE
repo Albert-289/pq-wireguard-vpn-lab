@@ -1,0 +1,11 @@
+# /etc/wireguard/wglab.conf on the Pi (mode 600). Placeholders only - never commit the real file.
+[Interface]
+Address = 10.255.1.2/30
+PrivateKey = <Pi private key>
+
+[Peer]
+PublicKey = <R2 public key>
+PresharedKey = <contents of psk, i.e. base64 of the ML-KEM secret>
+AllowedIPs = 10.255.1.1/32, 192.168.20.0/24
+Endpoint = <PC-LAN-IP>:51830
+PersistentKeepalive = 25
