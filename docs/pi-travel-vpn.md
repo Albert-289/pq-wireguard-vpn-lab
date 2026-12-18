@@ -176,6 +176,7 @@ With the tunnel down, the laptop can no longer reach Host B (its ping times out)
 | Laptop ping times out and `wg show wglab` says `Unable to access interface: No such device` | The tunnel was never brought up (or was torn down) | Follow the Quick start order |
 | Everything above vanished after a reboot | The `iptables` rules and WireGuard interfaces live in memory | `pi-door.sh`, `pi-r2.sh` and `wg-quick` rebuild them in three commands |
 | Pi tunnel silent after R2's `wg1` was rebuilt | The Pi still held the old session | Restart the Pi's tunnel: `sudo wg-quick down wglab && sudo wg-quick up wglab` |
+| First ping replies were lost right after recreating the tunnel (the "after" ping showed 3 of 4 replies) | The tunnel had only just been recreated and started passing traffic while the ping was already running | Wait a few seconds after bringing the tunnel up, then ping again |
 
 ## Security notes
 
